@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>CodePocket — ChatGPT-Style IDE</title>
+<style>
+:root{--bg:#f7f7f8;--fg:#111;--card:#ffffff;--accent:#10a37f;--muted:#666}
+[data-theme="dark"]{--bg:#0d0d0f;--fg:#e7e7e8;--card:#1a1a1c;--accent:#10a37f;--muted:#999}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:Inter,system-ui,Arial;background:var(--bg);color:var(--fg);display:flex;height:100vh;overflow:hidden}
+
+/* SIDEBAR like ChatGPT */
+.sidebar{width:260px;background:var(--card);padding:18px;display:flex;flex-direction:column;gap:14px;border-right:1px solid rgba(0,0,0,.08)}
+[data-theme="dark"] .sidebar{border-right-color:rgba(255,255,255,.06)}
+.sidebar h2{font-size:15px;color:var(--muted);font-weight:600;margin-bottom:6px}
+.nav-btn{background:var(--card);border:1px solid rgba(0,0,0,.06);padding:10px;border-radius:10px;color:var(--fg);text-align:left;font-size:15px;cursor:pointer}
+.nav-btn:hover{background:rgba(0,0,0,.04)}
+[data-theme="dark"] .nav-btn{border-color:rgba(255,255,255,.04)}
+[data-theme="dark"] .nav-btn:hover{background:rgba(255,255,255,.03)}
+
+.main{flex:1;display:flex;flex-direction:column}
+.topbar{height:58px;border-bottom:1px solid rgba(0,0,0,.06);padding:16px;font-size:18px;font-weight:600;background:var(--card)}
+[data-theme="dark"] .topbar{border-bottom-color:rgba(255,255,255,.06)}
+
+.page{flex:1;overflow:auto;padding:20px;display:none}
+.page.active{display:block}
+
+/* HOME (editor) */
+.editor-box{background:var(--card);padding:20px;border-radius:18px;max-width:980px;margin:auto;box-shadow:0 6px 20px rgba(0,0,0,0.04)}
+.editor-row{display:flex;gap:14px;flex-direction:column}
+@media(min-width:900px){ .editor-row{flex-direction:row} .editor-left{flex:1} .editor-right{width:420px} }
+
+textarea.code{width:100%;height:320px;border-radius:10px;padding:12px;border:1px solid rgba(0,0,0,.06);background:transparent;color:var(--fg);font-family:ui-monospace,Menlo,monospace}
+iframe.preview{width:100%;height:320px;border-radius:12px;border:1px solid rgba(0,0,0,.06);background:white;margin-top:8px}
+.run-btn{background:var(--accent);color:white;border:0;padding:12px 18px;border-radius:10px;font-weight:600;margin-top:10px;cursor:pointer}
+.save-btn{background:#2563eb;color:white;border:0;padding:10px 14px;border-radius:10px;font-weight:600;cursor:pointer;margin-left:8px}
+
+/* LIBRARY */
+.project-item{background:var(--card);padding:12px;border-radius:12px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;border:1px solid rgba(0,0,0,.04)}
+.open-btn{background:transparent;border:1px solid rgba(0,0,0,.06);padding:8px 10px;border-radius:10px;cursor:pointer;margin-right:8px}
+.del{background:#ff3b30;color:white;border:0;padding:8px 10px;border-radius:10px;cursor:pointer}
+
+/* small screens */
+@media(max-width:700px){
+  .sidebar{display:none} 
+  .topbar{display:flex;align-items:center;justify-content:space-between}
+  .mobile-nav-btn{display:inline-block;padding:8px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.06);background:var(--card);cursor:pointer}
+}
+</style>
+</head>
+<body id="app" data-theme="light">
+
+<!-- SIDEBAR -->
+<div class="sidebar" id="sidebar">
+  <h2>Navigation</h2>
+  <button class="nav-btn" id="homeBtn">Home</button>
+  <button class="nav-btn" id="libBtn">Library</button>
+  <button class="nav-btn" id="themeBtn">Toggle Theme</button>
+</div>
+
+<!-- MAIN PANEL -->
+<div class="main">
+  <div class="topbar">
+    <div style="display:flex;align-items:center;gap:12px">
+      <div style="display:none" id="mobileMenuBtn" class="mobile-nav-btn">Menu</div>
+      CodePocket
+    </div>
+  </div>
+
+  <!-- HOME PAGE (Editor) -->
+  <div class="page active" id="homePage">
+    <div class="editor-box">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+        <div style="display:flex;gap:8px;align-items:center">
+          <label style="font-weight:600">Filename</label>
+          <input id="filename" value="index.html" style="padding:8px;border-radius:8px;border:1px solid rgba(0,0,0,.06)" />
+        </div>
+        <div>
+          <button class="save-btn" id="saveBtn">Save</button>
+          <button class="run-btn" id="runBtn">Run</button>
+        </div>
+      </div>
+
+      <div class="editor-row">
+        <div class="editor-left">
+          <textarea id="code" class="code" placeholder="Write HTML, JS, CSS..."></textarea>
+        </div>
+        <div class="editor-right">
+          <div style="font-weight:700;margin-bottom:8px">Preview</div>
+          <iframe id="preview" class="preview"></iframe>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LIBRARY PAGE -->
+  <div class="page" id="libraryPage">
+    <h2>Your Projects</h2>
+    <div id="projectsList"></div>
+  </div>
+
+</div>
+
+<script>
+// --- Utilities ---
+const LS_PROJECTS = 'cp_projects_v1';
+function readProjects(){ try{ return JSON.parse(localStorage.getItem(LS_PROJECTS) || '[]') }catch(e){ return [] } }
+function writeProjects(arr){ localStorage.setItem(LS_PROJECTS, JSON.stringify(arr)) }
+
+// --- Page switching ---
+const pages = { home: document.getElementById('homePage'), lib: document.getElementById('libraryPage') };
+function show(p){
+  Object.values(pages).forEach(x => x.classList.remove('active'));
+  pages[p].classList.add('active');
+  // render library when switching to it
+  if(p === 'lib') renderProjects();
+}
+document.getElementById('homeBtn').onclick = () => show('home');
+document.getElementById('libBtn').onclick = () => show('lib');
+
+// --- Theme toggle ---
+const themeBtn = document.getElementById('themeBtn');
+function setTheme(t){ document.getElementById('app').setAttribute('data-theme', t); localStorage.setItem('cp_theme', t) }
+themeBtn.onclick = ()=> setTheme(document.getElementById('app').getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+setTheme(localStorage.getItem('cp_theme') || 'light');
+
+// --- Editor / Run ---
+const codeEl = document.getElementById('code');
+const preview = document.getElementById('preview');
+const filenameEl = document.getElementById('filename');
+
+codeEl.value = localStorage.getItem('cp_draft') || `<!doctype html>
+<html>
+<head><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body>
+  <h1>Hello from CodePocket</h1>
+  <p>Edit and press Run</p>
+</body>
+</html>`;
+
+codeEl.addEventListener('input', () => {
+  localStorage.setItem('cp_draft', codeEl.value);
+});
+
+document.getElementById('runBtn').addEventListener('click', runPreview);
+
+function runPreview(){
+  // create an iframe blob and set src for proper execution, then revoke
+  try {
+    const html = codeEl.value;
+    const blob = new Blob([html], { type: 'text/html' });
+    const url = URL.createObjectURL(blob);
+    preview.src = url;
+    // revoke after a short delay to allow loading
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  } catch (e) {
+    alert('Cannot run preview: ' + e.message);
+  }
+}
+
+// --- Save to Library ---
+const saveBtn = document.getElementById('saveBtn');
+saveBtn.addEventListener('click', () => {
+  const name = (filenameEl.value || 'project') .trim();
+  const code = codeEl.value;
+  if(!code){ alert('Code is empty.'); return; }
+  const projects = readProjects();
+  const project = {
+    id: Date.now() + '-' + Math.random().toString(36).slice(2,8),
+    name,
+    code,
+    savedAt: new Date().toISOString()
+  };
+  projects.unshift(project);
+  writeProjects(projects);
+  navigator.vibrate && navigator.vibrate(20);
+  alert('Saved "' + name + '" to Library');
+});
+
+// --- Library render / actions ---
+function renderProjects(){
+  const list = document.getElementById('projectsList');
+  list.innerHTML = '';
+  const projects = readProjects();
+  if(!projects.length){
+    list.innerHTML = '<div style="color:var(--muted)">No saved projects yet. Use Save in the editor.</div>';
+    return;
+  }
+  projects.forEach((p, idx) => {
+    const item = document.createElement('div');
+    item.className = 'project-item';
+    const left = document.createElement('div');
+    left.innerHTML = `<div style="font-weight:700">${escapeHtml(p.name)}</div><div style="font-size:12px;color:var(--muted)">Saved: ${new Date(p.savedAt).toLocaleString()}</div>`;
+    const right = document.createElement('div');
+    // Open button
+    const openBtn = document.createElement('button');
+    openBtn.className = 'open-btn';
+    openBtn.textContent = 'Open';
+    openBtn.onclick = () => {
+      filenameEl.value = p.name;
+      codeEl.value = p.code;
+      localStorage.setItem('cp_draft', p.code);
+      show('home');
+      runPreview();
+    };
+    // Delete button
+    const delBtn = document.createElement('button');
+    delBtn.className = 'del';
+    delBtn.textContent = 'Delete';
+    delBtn.onclick = () => {
+      if(!confirm('Delete "' + p.name + '"?')) return;
+      const arr = readProjects();
+      arr.splice(idx, 1);
+      writeProjects(arr);
+      renderProjects();
+    };
+    right.appendChild(openBtn);
+    right.appendChild(delBtn);
+
+    item.appendChild(left);
+    item.appendChild(right);
+    list.appendChild(item);
+  });
+}
+
+// small helper to avoid injecting html
+function escapeHtml(str){
+  return String(str).replace(/[&<>"']/g, function(m){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]) });
+}
+
+// initial render
+renderProjects();
+
+</script>
+</body>
+</html>
